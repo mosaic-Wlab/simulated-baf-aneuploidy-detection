@@ -1,0 +1,5 @@
+population: EUR_AF
+
+sampling_design: factorial
+
+parameter_table: config/factorial.csv

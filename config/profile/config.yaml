@@ -1,0 +1,9 @@
+latency-wait: 180
+use-conda: true
+rerun-incomplete: true
+
+default-resources:
+  slurm_partition: "core"
+  slurm_account: "sens2024560"
+  mem_mb: 8000
+  runtime: 20

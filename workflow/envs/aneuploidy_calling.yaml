@@ -1,0 +1,32 @@
+name: aneuploidy_calling
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - bcftools=1.22
+  - tabix
+  - openssl
+  - plink
+  - plink2
+  - scipy
+  - numpy
+  - pyarrow
+  - r-base
+  - r-devtools
+  - r-tidyverse 
+  - r-data.table
+  - r-pbapply
+  - r-pbmcapply
+  - r-primme
+  - r-coop
+  - r-r.utils
+  - r-arrow
+  - r-digest
+  - picard-slim
+  - pandas
+  - pip
+  - tqdm
+  - click
+  - r-tinytex
+  - r-rmarkdown

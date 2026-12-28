@@ -1,0 +1,22 @@
+name: natera_benchmark
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  - numpy
+  - pandas
+  - pip
+  - pyarrow
+  - r-arrow
+  - r-base
+  - r-coop
+  - r-data.table
+  - r-devtools
+  - r-pbapply
+  - r-primme
+  - r-r.utils
+  - r-tidyverse
+  - scikit-learn
+  - scipy
+  - r-caret

@@ -1,0 +1,55 @@
+#!python3
+
+import pandas as pd
+
+configfile: "config/config.yaml"
+
+mode = config.get("mode", None)
+batch = config.get("batch", None)
+
+# stage 1: create all simulation configurations
+# this is done only once before running the simulations
+if mode == "make_design":
+
+    #sim_design_all = pd.read_csv("results/sim_design/sim_design.csv")
+    #simulation_ids = sim_design_all.simulation_ID.tolist()
+
+    rule all:
+        input:
+            "results/sim_design/sim_design.csv",
+            'results/sim_design/gold_standard.csv',
+            "results/sample_genotype_generation/processed_data/chr22_HG00119_HG00120_genotypes_with_child_filtered.csv"
+
+    include: "rules/make_sim_design.smk"
+    include: "rules/create_gold_standard.smk"
+    include: "rules/sample_gen.smk"
+
+# stage 2: the simulations are divided into batches, bafs are generated according to each simulation configuration
+# and the aneuploidy calling method is run for each simulation baf data
+elif mode == "batch":
+
+    sim_design_all = pd.read_csv("results/sim_design/sim_design.csv")
+    sim_design_batch = sim_design_all.query("batch == @batch")
+
+    simulation_ids = sim_design_batch.simulation_ID.tolist()
+    setting_ids = sim_design_batch.setting_ID.unique().tolist()
+
+    wildcard_constraints:
+        simulation_ID = '|'.join(map(str, simulation_ids)),
+        setting_ID = '|'.join(map(str, setting_ids))
+
+    rule all:
+        input:
+            expand("results/generated_baf_files/{simulation_ID}.csv", simulation_ID=simulation_ids),
+            expand("results/aneuploidy_calls_per_sim_setting/{setting_ID}_per_setting_calls.txt", setting_ID = setting_ids),
+
+    include: "rules/baf_gen.smk"
+
+    include: "rules/format_conversion.smk"
+
+    include: "rules/methods_aneuploidy_detection.smk"
+    include: "rules/concat_calls_per_sim_setting.smk"
+
+# per simulation accuracy calculations done in .Rmd analysis report
+#    include: "rules/compute_accuracy.smk"
+

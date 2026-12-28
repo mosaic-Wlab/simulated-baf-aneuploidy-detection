@@ -1,0 +1,7 @@
+batch_times.log
+results/
+benchmarks/
+resources/
+software/
+.snakemake/
+.git/
