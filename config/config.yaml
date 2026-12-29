@@ -1,5 +1,2 @@
-population: EUR_AF
-
-sampling_design: factorial
-
-parameter_table: config/factorial.csv
+# software
+ped_sim: software/ped-sim/ped-sim
