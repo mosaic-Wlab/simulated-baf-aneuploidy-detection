@@ -149,7 +149,7 @@ rule generate_sample_genotypes:
         mem_mb = 8000
     shell:
         r"""
-        software/ped-sim/ped-sim \
+        config["ped_sim"] \
             -d {input.pedigree} \
             -m {input.genomic_map} \
             -i {input.founders} \
