@@ -67,13 +67,13 @@ All simulation output files are imported and combined into a single data.table.
 
 ```{r load-data, echo=TRUE, message=FALSE, warning=FALSE}
 # Directory containing aneuploidy calling data
-lhs_dir <- "aneuploidy_calls_per_sim_setting"
-ofat_dir <- "ofat_design_results"
+results_dir <- "results/aneuploidy_calls_per_sim_setting"
 
-# Get all TXT files from both directories
-files <- c(
-  list.files(lhs_dir, pattern = "\\.txt$", full.names = TRUE),
-  list.files(ofat_dir, pattern = "\\.txt$", full.names = TRUE)
+# Get all TXT files
+files <- list.files(
+  results_dir,
+  pattern = "\\.txt$",
+  full.names = TRUE
 )
 
 # Read all files and combine into one data.table
