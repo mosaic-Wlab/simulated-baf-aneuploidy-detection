@@ -1,0 +1,626 @@
+---
+title: "Analysis of effect various parameters on aneuploidy call accuracy"
+author: "Ola Rosengren"
+date: "2026-12-10"
+output: 
+  html_document:
+    toc: TRUE
+    toc_depth: 3
+    number_sections: TRUE
+    css: "style.css"
+
+---
+# Introduction
+
+Following a miscarriage, genetic analysis of products of conception (PoC) can help identify chromosomal abnormalities that may have contributed to pregnancy loss. However, genotyping results from PoC samples can be affected by several factors, including maternal cell contamination, mosaicism, segmental chromosomal changes and variation in genotype measurements.
+
+To evaluate the impact of these factors, we performed simulations covering a range of different conditions. By systematically varying these parameters, we aim to explore the limits of the aneuploidy detection method we have developed, assess its robustness and identify the conditions under which its performance begins to deteriorate or fail.
+
+# Methods
+
+## B-allele frequency data generation
+
+Our aneuploidy detection method uses B-allele frequency (BAF) data to identify chromosomal abnormalities. We therefore generated simulated BAF profiles for each simulation.
+
+We used two unrelated founders from the 1000 Genomes Project to generate the offspring genotypes. For each simulation, we calculated the expected BAF contributions from the different cell populations: offspring cells, mosaic cells and maternal cells. We incorporated the simulated parameters, such as maternal cell contamination, mosaic level and chromosomal changes, into the expected BAF values for the corresponding cell populations.
+
+To account for experimental variation, we added measurement noise by sampling from beta distributions. Since homozygous and heterozygous genotypes exhibit different BAF distributions and variances in real data, we modelled them separately using different beta distributions. At each genomic position, we sampled the homozygous and heterozygous contributions separately and combined them to obtain the final simulated BAF value.
+
+## Simulation design
+
+We designed the simulation study using Latin hypercube sampling (LHS) to explore the effects of different parameters on the accuracy of our aneuploidy detection method. We generated 1,000 combinations of four continuous parameters using a four-dimensional LHS design.
+
+We investigated the following parameter ranges:
+
+| Parameter | Description | Range |
+|:---|:---|:---|
+| `mcc` | Maternal cell contamination | 0–0.8 |
+| `mosaic` | Mosaic level | 0–0.5 |
+| `segmental_length` | Segmental change length (Mb) | 0–20 |
+| `sd_hom` | Standard deviation for homozygous genotypes | 0.01–0.08 |
+| `sd_het` | Standard deviation for heterozygous genotypes | 0.025–0.20 |
+
+We did not sample the heterozygous standard deviation (sd_het) independently. Instead, we calculated it as 2.5 times the homozygous standard deviation (sd_hom), giving the two parameters a fixed linear relationship. The scaling factor of 2.5 is derived from analysing homozygous and heterozygous clusters in real PoC BAF data.
+
+We then combined the 1,000 continuous parameter combinations with three ploidy levels (1, 2 and 3), two mosaic types (gain and loss), and two segmental change types (gain and loss). We evaluated each resulting parameter setting using 10 replicates, giving a total of **120,000 simulations across 12,000 unique parameter settings.**
+
+**Note that the simulations are not intended to represent a realistic PoC sample population. Instead, they are designed to systematically cover the predefined ranges of each continuous parameter, from the lower to the upper limit.**
+
+## Performance assessment
+
+We evaluated the performance of our detection method by comparing its calls against the corresponding gold-standard classifications. We classified each call as correct (1) or incorrect (0).
+
+For each unique parameter setting, we calculated accuracy as the proportion of correct calls across the 10 replicates. We then investigated how the simulated parameters influenced detection accuracy using visualizations and logistic regression.
+
+# General data preparation
+
+## Load packages
+```{r setup, echo=TRUE}
+library(data.table)
+library(ggplot2)
+library(stringr)
+```
+
+## Load simulation data
+
+All simulation output files are imported and combined into a single data.table.
+
+```{r load-data, echo=TRUE, message=FALSE, warning=FALSE}
+# Directory containing aneuploidy calling data
+lhs_dir <- "aneuploidy_calls_per_sim_setting"
+ofat_dir <- "ofat_design_results"
+
+# Get all TXT files from both directories
+files <- c(
+  list.files(lhs_dir, pattern = "\\.txt$", full.names = TRUE),
+  list.files(ofat_dir, pattern = "\\.txt$", full.names = TRUE)
+)
+
+# Read all files and combine into one data.table
+dt <- rbindlist(
+  lapply(files, fread),
+  use.names = TRUE,
+  fill = TRUE,
+  idcol = "file_id"
+)
+
+```
+
+## Extract simulation parameters
+
+The simulation parameters are encoded in the sample_name column. Regular expressions are used to extract the corresponding values.
+
+```{r extract-parameters, echo=TRUE, message=FALSE, warning=FALSE}
+dt[, `:=`(
+  design = str_extract(sample_name, "^[^_]+"),
+  mcc             = as.numeric(str_extract(sample_name, "(?<=mcc)[0-9.]+")),
+  mosaic_type     = str_extract(sample_name, "(?<=mosaic_)(gain|loss)"),
+  mosaic_value    = as.numeric(str_extract(sample_name, "(?<=mosaic_(?:gain|loss)_)[0-9.]+")),
+  segmental_type  = str_extract(sample_name, "(?<=segmental_)(gain|loss)"),
+  segmental_value = as.numeric(str_extract(sample_name, "(?<=segmental_(?:gain|loss)_)[0-9.]+")),
+  sdhom           = as.numeric(str_extract(sample_name, "(?<=sdhom)[0-9.]+")),
+  sdhet           = as.numeric(str_extract(sample_name, "(?<=sdhet)[0-9.]+")),
+  replicate       = as.integer(str_extract(sample_name, "(?<=rep)[0-9]+")),
+  p               = as.integer(str_extract(sample_name, "(?<=_p)[0-9]+"))
+)]
+
+# Display extracted parameters
+knitr::kable(
+  head(dt[, .(
+    sample_name,
+    mcc,
+    mosaic_type,
+    mosaic_value,
+    segmental_type,
+    segmental_value,
+    sdhom,
+    sdhet,
+    replicate,
+    p
+  )]),
+  caption = "First six rows of extracted simulation parameters",
+  digits = 3
+)
+```
+
+## Check data quality
+
+```{r data-check, echo=TRUE, message=FALSE, warning=FALSE}
+# Check for missing values in extracted parameters
+colSums(is.na(dt[, .(
+  mcc, mosaic_type, mosaic_value,
+  segmental_type, segmental_value,
+  sdhom, sdhet, replicate, p
+)]))
+
+# Check the number of unique simulation settings
+uniqueN(dt[, .(
+  mcc, mosaic_type, mosaic_value,
+  segmental_type, segmental_value, sdhom, p
+)])
+
+# Check the number of observations per replicate
+dt[, .N, by = replicate]
+```
+
+# Calculate accuracy per simulation setting
+
+Accuracy is calculated as the proportion of correct calls for each unique combination of simulation parameters.
+
+```{r calculate-per-setting-accuracy, echo=TRUE, message=FALSE, warning=FALSE}
+all_accuracy <- dt[
+  ,
+  .(
+    n_replicates = .N,
+    n_correct = sum(is_correct_call),
+    accuracy = mean(is_correct_call)
+  ),
+  by = .(design, mcc, mosaic_type, mosaic_value, segmental_type, segmental_value, sdhom, sdhet, p)
+]
+
+# Display accuracy results
+knitr::kable(
+  head(all_accuracy),
+  caption = "First six rows of accuracy per simulation setting",
+  digits = 3,
+  col.names = c(
+    "Design",
+    "MCC",
+    "Mosaic type",
+    "Mosaic level",
+    "Segmental type",
+    "Segmental size (Mb)",
+    "SD hom",
+    "SD het",
+    "Ploidy",
+    "Number of calls",
+    "Correct calls",
+    "Accuracy"
+  )
+)
+```
+
+# Latin hyper square accuracy analysis
+
+In this section, the effect of the simulation parameters is visualized by plotting them against aneuploidy calling accuracy, while keeping the variability in all other parameters.
+
+## Accuracy across simulation parameters
+
+First subset to only include LHS results.
+
+```{r subset-lhs-results, echo=TRUE, message=FALSE, warning=FALSE}
+lhs_accuracy <- all_accuracy[design == "lhs"]
+lhs_dt <- dt[design == "lhs"]
+```
+### Accuracy across ploidy levels
+
+The grey points represent the accuracy of individual simulation settings. The size of each point indicates how many settings share that accuracy. The orange diamond represents the overall mean accuracy for each ploidy level.
+
+```{r ploidy-vs-accuracy, echo=TRUE, message=FALSE, warning=FALSE}
+ploidy_accuracy <- lhs_dt[
+  ,
+  .(accuracy = mean(is_correct_call, na.rm = TRUE)),
+  by = p
+]
+
+ploidy_accuracy[, p := factor(p)]
+
+ggplot(lhs_accuracy, aes(x = factor(p), y = accuracy)) +
+  geom_count(
+    colour = "grey30",
+    alpha = 0.5
+  ) +
+  geom_point(
+    data = ploidy_accuracy,
+    aes(
+      x = factor(p),
+      y = accuracy,
+      colour = "Mean accuracy"
+    ),
+    size = 4,
+    shape =  18
+  ) +
+  scale_size_continuous(name = "Number of simulations") +
+  scale_colour_manual(
+    name = "",
+    values = c("Mean accuracy" = "#D55E00")
+  ) +
+  scale_y_continuous(
+    breaks = seq(0, 1, 0.1),
+    limits = c(0, 1)
+  ) +
+  labs(
+    x = "Ploidy number",
+    y = "Accuracy",
+    title = "Accuracy across ploidy parameters"
+  ) +
+  theme_bw()
+```
+
+### Effect of maternal cell contamination
+```{r mcc-vs-accuracy, echo=TRUE, message=FALSE, warning=FALSE}
+ggplot(lhs_accuracy, aes(x = mcc, y = accuracy)) +
+  geom_point(aes(color = "Individual simulations"), alpha = 0.6) +
+  geom_smooth(aes(color = "Fitted trend"), method = "loess", se = TRUE, linewidth = 1.2 ) +
+  labs(
+    x = "Maternal cell contamination (fraction of maternal cells)",
+    y = "Accuracy",
+    title = "Effect of maternal cell contamination on accuracy"
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "Individual simulations" = "grey55",
+      "Fitted trend" = "#D55E00"
+    )
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "bottom",
+    legend.box = "horizontal"
+  )
+```
+
+### Effect of mosaicism
+
+Accuracy is plotted against mosaic level, separately for mosaic gains and losses.
+
+```{r mosaicism-vs-accuracy, echo=TRUE, message=FALSE, warning=FALSE}
+ggplot(lhs_accuracy, aes(
+  x = mosaic_value,
+  y = accuracy,
+  group = mosaic_type
+)) +
+  geom_point(
+    aes(colour = "Individual simulations"),
+    alpha = 0.4
+  ) +
+  geom_smooth(aes(colour = mosaic_type), method = "loess", se = TRUE, linewidth = 1.2) +
+  labs(
+    x = "Mosaic fraction",
+    y = "Accuracy",
+    title = "Effect of mosaicism on accuracy",
+    colour = NULL
+  ) +
+  scale_colour_manual(
+    breaks = c("gain", "loss", "Individual simulations"),
+    labels = c(
+      "Gain (fitted trend)",
+      "Loss (fitted trend)",
+      "Individual simulations"
+    ),
+    values = c(
+      "Individual simulations" = "grey55",
+      "gain" = "#D55E00",
+      "loss" = "#3976A8"
+    )
+  ) +
+  coord_cartesian(ylim = c(0, 1)) +
+  theme_bw() +
+  theme(
+    legend.position = "bottom",
+    legend.box = "horizontal"
+  )
+```
+
+### Effect of segmental changes
+
+Accuracy is plotted against segmental change length, separately for gains and losses.
+
+```{r segmental-change-vs-accuracy, echo=TRUE, message=FALSE, warning=FALSE}
+ggplot(lhs_accuracy, aes(
+  x = segmental_value,
+  y = accuracy,
+  group = segmental_type
+)) +
+  geom_point(
+    aes(colour = "Individual simulations"),
+    alpha = 0.4
+  ) +
+  geom_smooth(aes(colour = segmental_type), method = "loess", se = TRUE, linewidth = 1.2) +
+  labs(
+    x = "Segmental change size (Mb)",
+    y = "Accuracy",
+    title = "Effect of segmental changes on accuracy",
+    color = NULL
+  ) +
+  scale_colour_manual(
+    breaks = c("gain", "loss", "Individual simulations"),
+    labels = c(
+      "Gain (fitted trend)",
+      "Loss (fitted trend)",
+      "Individual simulations"
+    ),
+    values = c(
+      "Individual simulations" = "grey55",
+      "gain" = "#D55E00",
+      "loss" = "#3976A8"
+    )
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "bottom",
+    legend.box = "horizontal"
+  )
+```
+
+
+### Effect of standard deviation
+
+Since sdhet is calculated directly from sdhom using a fixed multiplier the effect should be identical, which it seems to be.
+
+```{r sd-vs-accuracy, echo=TRUE, message=FALSE, warning=FALSE}
+sd_accuracy <- melt(
+  lhs_accuracy,
+  id.vars = c("accuracy", "n_replicates"),
+  measure.vars = c("sdhom", "sdhet"),
+  variable.name = "parameter",
+  value.name = "value"
+)
+
+ggplot(sd_accuracy, aes(x = value, y = accuracy)) +
+  geom_point(aes(color = "Individual simulations"), alpha = 0.5) +
+  geom_smooth(aes(colour = "Fitted trend"), method = "loess", se = TRUE, linewidth = 1.2) +
+  facet_wrap(~parameter, scales = "free_x") +
+  labs(
+    x = "Standard deviation",
+    y = "Accuracy",
+    title = "Effect of standard deviation parameters on accuracy"
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "Individual simulations" = "grey55",
+      "Fitted trend" = "#D55E00"
+    )
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "bottom",
+    legend.box = "horizontal"
+  )
+
+```
+
+# Regression analysis
+
+## Binomial logistic regression
+
+A binomial logistic regression model is used to investigate the association between simulation parameters and the probability of a correct call.
+
+The model includes maternal cell contamination, mosaicism, segmental changes, homozygous standard deviation and ploidy. Interaction terms are included between the magnitude and type of mosaic and segmental changes, allowing their effects to differ between gains and losses.
+
+The two standard deviation parameters are not included separately because they are linearly dependent.
+
+```{r binomial-regression-model, echo=TRUE, message=FALSE, warning=FALSE}
+# remove sdhet since sdhet and sdhom come as a pair and have a set correlation
+model <- glm(
+  is_correct_call ~ mcc +
+    mosaic_type * mosaic_value +
+    segmental_type * segmental_value +
+    sdhom + p,
+  data = lhs_dt,
+  family = binomial
+)
+
+# Model summary
+summary(model)
+```
+
+# One-factor-at-a-time (OFAT) analysis
+
+The one-factor-at-a-time (OFAT) analysis was performed to investigate how individual simulation parameters influence aneuploidy detection accuracy. In this approach, one parameter is varied at a time, while all remaining parameters are kept constant at their baseline values.
+
+This allows the effect of each parameter to be examined independently, without introducing additional variation from other simulation settings.
+
+## Baseline configuration
+
+The following baseline configuration was used for all OFAT analyses:
+
+| Parameter	| Baseline value |
+|:---|:---|
+| `Maternal cell contamination (MCC)` |	0 |
+| `Mosaic fraction` | 0 |
+| `Segmental length (Mb)` | 0 |
+| `Homozygous BAF standard deviation (sd_hom)` | 0.010 |
+| `Heterozygous BAF standard deviation (sd_het)` | 0.025 |
+| `Ploidy` | 1, 2 or 3 |
+
+Each parameter was varied independently while the other parameters remained at their baseline values. For mosaicism and segmental changes, gain and loss events were investigated separately.
+
+The accuracy values were calculated across simulation replicates for each parameter setting. Mean accuracy and standard deviation were then calculated to summarise detection performance and variability.
+
+## Data preparation
+
+```{r ofat-data-prep, echo=TRUE, message=FALSE, warning=FALSE}
+# subset for ofat design simulations
+ofat_accuracy <- all_accuracy[design == "ofat"]
+
+# separate data for each parameter
+mcc <- ofat_accuracy[
+  mosaic_value == 0 &
+  segmental_value == 0 &
+  sdhom == 0.01
+]
+
+segmental_value <- ofat_accuracy[
+  mcc == 0 &
+  mosaic_value == 0 &
+  sdhom == 0.01
+]
+
+mosaic_value <- ofat_accuracy[
+  mcc == 0 &
+  segmental_value == 0 &
+  sdhom == 0.01
+]
+
+sd <- ofat_accuracy[
+  mcc == 0 &
+  mosaic_value == 0 &
+  segmental_value == 0
+]
+```
+
+## Chromosome copy number 1
+
+```{r p1-analysis, echo=TRUE, message=FALSE, warning=FALSE}
+p1_plot <- rbindlist(list(
+  mcc[p == 1, .(parameter = "MCC", value = mcc, accuracy, type = NA_character_)],
+  mosaic_value[p == 1, .(parameter = "Mosaicism", value = mosaic_value, accuracy, type = mosaic_type)],
+  segmental_value[p == 1, .(parameter = "Segmental length (Mb)", value = segmental_value, accuracy, type = segmental_type)],
+  sd[p == 1, .(parameter = "SD hom", value = sdhom, accuracy, type = NA_character_)]
+))
+
+p1_summary <- p1_plot[
+  ,
+  .(
+    mean_accuracy = mean(accuracy, na.rm = TRUE),
+    n = sum(!is.na(accuracy))
+  ),
+  by = .(parameter, value, type)
+]
+
+ggplot(p1_summary, aes(
+  x = value,
+  y = mean_accuracy,
+  colour = type,
+  group = type
+)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5) +
+  facet_wrap(~parameter, scales = "free_x") +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2)
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "gain" = "#D55E00",
+      "loss" = "#3976A8"
+    )
+  ) +
+  labs(
+    x = "Parameter value",
+    y = "Accuracy",
+    colour = "Event type"
+  ) +
+  theme_bw()
+  
+```
+
+## Chromosome copy number 2
+
+```{r p2-analysis, echo=TRUE, message=FALSE, warning=FALSE}
+p2_plot <- rbindlist(list(
+  mcc[p == 2, .(parameter = "MCC", value = mcc, accuracy, type = NA_character_)],
+  mosaic_value[p == 2, .(parameter = "Mosaicism", value = mosaic_value, accuracy, type = mosaic_type)],
+  segmental_value[p == 2, .(parameter = "Segmental length (Mb)", value = segmental_value, accuracy, type = segmental_type)],
+  sd[p == 2, .(parameter = "SD hom", value = sdhom, accuracy, type = NA_character_)]
+))
+
+p2_summary <- p2_plot[
+    ,
+    .(
+        mean_accuracy = mean(accuracy, na.rm = TRUE),
+        n = sum(!is.na(accuracy))
+    ),
+    by = .(parameter, value, type)
+]
+
+ggplot(p2_summary, aes(
+    x = value,
+    y = mean_accuracy,
+    colour = type,
+    group = type
+)) +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 2.5) +
+    facet_wrap(~parameter, scales = "free_x") +
+    scale_y_continuous(
+        limits = c(0, 1),
+        breaks = seq(0, 1, 0.2)
+    ) +
+    scale_colour_manual(
+      name = NULL,
+      values = c(
+        "gain" = "#D55E00",
+        "loss" = "#3976A8"
+      )
+    ) +
+    labs(
+        x = "Parameter value",
+        y = "Accuracy",
+        colour = "Event type"
+    ) +
+    theme_bw()
+
+```
+
+## Chromosome copy number 3 
+
+```{r p3-analysis, echo=TRUE, message=FALSE, warning=FALSE}
+p3_plot <- rbindlist(list(
+  mcc[p == 3, .(parameter = "MCC", value = mcc, accuracy, type = NA_character_)],
+  mosaic_value[p == 3, .(parameter = "Mosaicism", value = mosaic_value, accuracy, type = mosaic_type)],
+  segmental_value[p == 3, .(parameter = "Segmental length (Mb)", value = segmental_value, accuracy, type = segmental_type)],
+  sd[p == 3, .(parameter = "SD hom", value = sdhom, accuracy, type = NA_character_)]
+))
+
+p3_summary <- p3_plot[
+    ,
+    .(
+        mean_accuracy = mean(accuracy, na.rm = TRUE),
+        n = sum(!is.na(accuracy))
+    ),
+    by = .(parameter, value, type)
+]
+
+ggplot(p3_summary, aes(
+    x = value,
+    y = mean_accuracy,
+    colour = type,
+    group = type
+)) +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 2.5) +
+    facet_wrap(~parameter, scales = "free_x") +
+    scale_y_continuous(
+        limits = c(0, 1),
+        breaks = seq(0, 1, 0.2)
+    ) +
+    scale_colour_manual(
+    name = NULL,
+    values = c(
+      "gain" = "#D55E00",
+      "loss" = "#3976A8"
+    )
+  ) +
+    labs(
+        x = "Parameter value",
+        y = "Accuracy",
+        colour = "Event type"
+    ) +
+    theme_bw()
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
